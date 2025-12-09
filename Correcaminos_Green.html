@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Correcaminos Green</title>
+    
+    <!-- 1. CARGA DE ESTILOS (Tailwind CSS) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Configuración personalizada de Tailwind -->
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        green: {
+                            50: '#f0fdf4',
+                            100: '#dcfce7',
+                            500: '#22c55e',
+                            600: '#16a34a',
+                            700: '#15803d',
+                            800: '#166534',
+                            900: '#14532d',
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Estilos CSS Adicionales -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap');
+        
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6; /* Fondo gris claro para PC */
+            min-height: 100vh;
+        }
+
+        /* Contenedor Principal Centrado para PC */
+        .main-container {
+            max-width: 1024px; /* Ancho máximo para que no se estire demasiado */
+            margin: 0 auto;
+            background-color: white;
+            min-height: 100vh;
+            box-shadow: 0 0 40px rgba(0,0,0,0.05);
+            position: relative;
+            padding-bottom: 100px; /* Espacio para el navbar */
+        }
+
+        .fade-in { animation: fadeIn 0.3s ease-in-out; }
+        .slide-up { animation: slideUp 0.3s ease-out; }
+        
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes slideUp { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+
+        /* Estilo para inputs de archivo */
+        input[type="file"]::file-selector-button {
+            border: none;
+            padding: 0.5rem 1rem;
+            border-radius: 0.5rem;
+            background-color: #f0fdf4;
+            color: #15803d;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+        input[type="file"]::file-selector-button:hover {
+            background-color: #dcfce7;
+        }
+    </style>
+
+    <!-- 2. LÓGICA DE LA APP -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        let app, auth;
+        let pendingActionType = null;
+
+        // --- DATOS MOCK ---
+        const today = new Date();
+        const lastWeek = new Date(today); lastWeek.setDate(today.getDate() - 7);
+        const twoWeeksAgo = new Date(today); twoWeeksAgo.setDate(today.getDate() - 14);
+
+        const MOCK_DB = {
+            user: {
+                name: "Leonardo Uriel Salazar V.",
+                email: "leonardo.s@uppenjamo.edu.mx",
+                student_id: "202200456",
+                career: "Ing. en Tecnologías de la Información",
+                semester: "4B",
+                photo_url: "https://placehold.co/150x150/16a34a/ffffff?text=LU"
+            },
+            tree: {
+                id: 'T001',
+                species_name: 'Encino Siempreverde',
+                planting_date: '10 de Marzo, 2024',
+                location_area: 'Jardín Principal, Zona A',
+                image_url: 'https://placehold.co/400x400/15803d/ffffff?text=Foto+Arbol+HD'
+            },
+            events: [
+                { id: 1, type: 'Riego', notes: 'Riego estándar 20L', date: today, author: 'Tú', evidence: null },
+                { id: 2, type: 'Reporte Salud', notes: 'Se detectaron hormigas en la base.', date: lastWeek, author: 'Tú', evidence: 'https://placehold.co/300x200/eab308/ffffff?text=Evidencia+Hormigas' },
+                { id: 3, type: 'Traspaso', notes: 'Recepción del árbol. Inicio de cuatrimestre.', date: twoWeeksAgo, author: 'Admin', evidence: null }
+            ],
+            notifications: [
+                { id: 1, text: 'Recuerda regar tu Encino mañana.', time: 'Hace 2 horas', read: false },
+                { id: 2, text: 'Tu reporte de salud ha sido revisado.', time: 'Ayer', read: true }
+            ]
+        };
+
+        // --- INICIALIZACIÓN ---
+        window.initializeAppLogic = async () => {
+            if (firebaseConfig) {
+                app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+            }
+            const loginForm = document.getElementById('login-form');
+            if(loginForm) loginForm.addEventListener('submit', handleLoginSubmit);
+        };
+
+        // --- HELPER: SEMANAS ---
+        function getWeekNumber(d) {
+            d = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+            d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay()||7));
+            var yearStart = new Date(Date.UTC(d.getUTCFullYear(),0,1));
+            return Math.ceil((((d - yearStart) / 86400000) + 1)/7);
+        }
+
+        function groupEventsByWeek(events) {
+            const groups = {};
+            events.forEach(evt => {
+                const weekNum = getWeekNumber(evt.date);
+                const currentWeek = getWeekNumber(new Date());
+                let label = `Semana ${weekNum}`;
+                if (weekNum === currentWeek) label = "Semana Actual";
+                else if (weekNum === currentWeek - 1) label = "Semana Pasada";
+                
+                if (!groups[label]) groups[label] = [];
+                groups[label].push(evt);
+            });
+            return groups;
+        }
+
+        // --- RENDERIZADO ---
+        function renderDashboard() {
+            // Validaciones de seguridad
+            const elUserName = document.getElementById('dash-user-name');
+            if(elUserName) elUserName.textContent = `Hola, ${MOCK_DB.user.name.split(' ')[0]}`;
+
+            const elSpecies = document.getElementById('tree-species');
+            if(elSpecies) elSpecies.textContent = MOCK_DB.tree.species_name;
+
+            const elLocation = document.getElementById('tree-location');
+            if(elLocation) {
+                 const icon = '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>';
+                 elLocation.innerHTML = `${icon} ${MOCK_DB.tree.location_area}`;
+            }
+
+            const elDate = document.getElementById('tree-date');
+            if(elDate) elDate.textContent = MOCK_DB.tree.planting_date;
+            
+            const elImg = document.getElementById('tree-img');
+            if(elImg) elImg.src = MOCK_DB.tree.image_url;
+
+            const container = document.getElementById('weekly-report-container');
+            if(!container) return;
+            
+            container.innerHTML = '';
+            const grouped = groupEventsByWeek(MOCK_DB.events);
+            const sortedKeys = Object.keys(grouped).reverse();
+
+            if (sortedKeys.length === 0) {
+                container.innerHTML = '<div class="text-center text-gray-400 py-4">No hay actividad registrada aún.</div>';
+                return;
+            }
+
+            sortedKeys.forEach(weekLabel => {
+                const weekDiv = document.createElement('div');
+                weekDiv.className = 'mb-8 last:mb-0';
+                const title = document.createElement('h4');
+                title.className = 'text-sm font-bold text-green-700 uppercase tracking-wider mb-4 pl-3 border-l-4 border-green-200';
+                title.textContent = weekLabel;
+                weekDiv.appendChild(title);
+
+                const eventsList = document.createElement('div');
+                eventsList.className = 'space-y-4';
+                
+                grouped[weekLabel].forEach(evt => {
+                    let icon = '🌱'; let bgClass = 'bg-gray-50 border-gray-100';
+                    if(evt.type.includes('Riego')) { icon = '💧'; bgClass = 'bg-blue-50 border-blue-100'; }
+                    if(evt.type.includes('Salud')) { icon = '🩺'; bgClass = 'bg-yellow-50 border-yellow-100'; }
+                    if(evt.type.includes('Poda'))  { icon = '✂️'; bgClass = 'bg-orange-50 border-orange-100'; }
+                    if(evt.type.includes('Traspaso')) { icon = '🔄'; bgClass = 'bg-purple-50 border-purple-100'; }
+
+                    let evidenceHtml = evt.evidence ? `<div class="mt-3"><p class="text-xs font-bold text-gray-400 mb-2 uppercase tracking-wide">Evidencia:</p><img src="${evt.evidence}" class="w-full max-w-sm h-32 object-cover rounded-lg border border-gray-200 shadow-sm cursor-pointer hover:opacity-90 transition" alt="Evidencia" onclick="window.open(this.src)"></div>` : '';
+
+                    eventsList.innerHTML += `
+                        <div class="flex items-start p-4 rounded-xl border ${bgClass} relative overflow-hidden transition hover:shadow-md bg-white">
+                            <div class="text-2xl mr-4 mt-1 p-2 bg-white rounded-full shadow-sm">${icon}</div>
+                            <div class="flex-1">
+                                <div class="flex justify-between items-center mb-1">
+                                    <h5 class="text-base font-bold text-gray-800">${evt.type}</h5>
+                                    <span class="text-xs text-gray-500 font-mono bg-white px-2 py-1 rounded border">${evt.date.toLocaleDateString()}</span>
+                                </div>
+                                <p class="text-sm text-gray-600 mt-1 leading-relaxed">${evt.notes}</p>
+                                ${evidenceHtml}
+                                <p class="text-xs text-gray-400 mt-3 text-right flex items-center justify-end gap-1">
+                                    <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>
+                                    Registrado por: ${evt.author}
+                                </p>
+                            </div>
+                        </div>`;
+                });
+                weekDiv.appendChild(eventsList);
+                container.appendChild(weekDiv);
+            });
+        }
+
+        // --- ACCIONES ---
+        window.handleActionClick = (actionType) => {
+            if (actionType === 'Salud') openModal('health-modal');
+            else if (actionType === 'Traspaso') openModal('end-role-modal');
+            else {
+                pendingActionType = actionType;
+                const title = document.getElementById('confirm-title');
+                const text = document.getElementById('confirm-text');
+                if(title) title.textContent = `Confirmar ${actionType}`;
+                if(text) text.textContent = `¿Estás seguro de registrar ${actionType}? Foto requerida.`;
+                openModal('confirmation-modal');
+            }
+        };
+
+        window.confirmAction = () => {
+            const fileInput = document.getElementById('action-evidence-file');
+            if (fileInput.files.length === 0) { alert('⚠️ Foto obligatoria.'); return; }
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                addEvent(pendingActionType, `Registro de ${pendingActionType}`, e.target.result);
+                closeModal('confirmation-modal');
+                fileInput.value = ''; pendingActionType = null;
+            };
+            reader.readAsDataURL(fileInput.files[0]);
+        };
+
+        window.submitHealthReport = () => {
+            const notes = document.getElementById('health-notes').value;
+            const fileInput = document.getElementById('health-evidence-file');
+            if (!notes.trim() || fileInput.files.length === 0) { alert('Completa la descripción y la foto.'); return; }
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                addEvent('Reporte Salud', notes, e.target.result);
+                closeModal('health-modal');
+                document.getElementById('health-notes').value = ''; fileInput.value = '';
+            };
+            reader.readAsDataURL(fileInput.files[0]);
+        };
+
+        window.requestEndRole = () => {
+            closeModal('end-role-modal');
+            showAlert('📩 Solicitud enviada al Admin.', 'success');
+        };
+
+        function addEvent(type, notes, evidenceUrl = null) {
+            MOCK_DB.events.unshift({ id: Date.now(), type, notes, date: new Date(), author: 'Tú', evidence: evidenceUrl });
+            renderDashboard();
+            showAlert(`✅ ${type} registrado`, 'success');
+        }
+
+        // --- NAVEGACIÓN Y UTILIDADES ---
+        window.openModal = (id) => document.getElementById(id)?.classList.remove('hidden');
+        window.closeModal = (id) => document.getElementById(id)?.classList.add('hidden');
+
+        window.navigateTo = (viewId) => {
+            document.querySelectorAll('.view-section').forEach(el => el.classList.add('hidden'));
+            const target = document.getElementById(viewId);
+            if(target) {
+                target.classList.remove('hidden');
+                target.classList.add('fade-in');
+            }
+            if (viewId === 'dashboard-view') renderDashboard();
+            if (viewId === 'profile-view') renderProfile();
+
+            const nav = document.getElementById('bottom-navbar');
+            if(viewId === 'login-view') nav?.classList.add('hidden');
+            else {
+                nav?.classList.remove('hidden');
+                updateNavStyles(viewId);
+            }
+            // Scroll al top al cambiar vista
+            window.scrollTo(0,0);
+        };
+
+        function updateNavStyles(viewId) {
+            document.querySelectorAll('.nav-btn').forEach(btn => {
+                btn.classList.remove('text-green-600', 'bg-green-50');
+                btn.classList.add('text-gray-500', 'hover:bg-gray-50');
+            });
+            
+            let activeId = '';
+            if(viewId === 'dashboard-view') activeId = 'nav-home';
+            if(viewId === 'notifications-view') activeId = 'nav-bell';
+            if(viewId === 'profile-view') activeId = 'nav-user';
+            
+            if(activeId) {
+                const el = document.getElementById(activeId);
+                if(el) {
+                    el.classList.remove('text-gray-500', 'hover:bg-gray-50');
+                    el.classList.add('text-green-600', 'bg-green-50');
+                }
+            }
+        }
+
+        window.handleLoginSubmit = (e) => {
+            e.preventDefault();
+            const btn = document.getElementById('login-btn');
+            btn.innerHTML = '<span class="animate-spin inline-block mr-2">⌛</span> Ingresando...';
+            setTimeout(() => { navigateTo('dashboard-view'); btn.innerHTML = 'Iniciar Sesión'; }, 800);
+        };
+
+        window.renderProfile = () => {
+             const u = MOCK_DB.user;
+             const elImg = document.getElementById('prof-img'); if(elImg) elImg.src = u.photo_url;
+             const elName = document.getElementById('prof-name'); if(elName) elName.textContent = u.name;
+             document.getElementById('prof-career').textContent = u.career;
+             document.getElementById('prof-semester').textContent = u.semester;
+             document.getElementById('prof-id').textContent = u.student_id;
+        }
+
+        window.handleSignOut = () => { if(confirm('¿Cerrar sesión?')) navigateTo('login-view'); }
+
+        function showAlert(msg) {
+            const alert = document.getElementById('toast');
+            if(alert) {
+                alert.textContent = msg;
+                alert.classList.remove('translate-y-20', 'opacity-0');
+                setTimeout(() => alert.classList.add('translate-y-20', 'opacity-0'), 3000);
+            }
+        }
+
+        window.onload = initializeAppLogic;
+    </script>
+</head>
+<body>
+    
+    <!-- CONTENEDOR PRINCIPAL -->
+    <div class="main-container">
+
+        <!-- TOAST ALERT -->
+        <div id="toast" class="fixed top-6 left-1/2 transform -translate-x-1/2 -translate-y-20 opacity-0 bg-gray-800 text-white px-8 py-4 rounded-full shadow-2xl text-base font-semibold transition-all duration-300 z-50 pointer-events-none text-center min-w-[300px]">
+            Mensaje
+        </div>
+
+        <!-- MODAL CONFIRMACIÓN -->
+        <div id="confirmation-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4">
+            <div class="absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity" onclick="closeModal('confirmation-modal')"></div>
+            <div class="relative w-full max-w-md bg-white rounded-2xl p-8 slide-up shadow-2xl">
+                <div class="text-center mb-6">
+                    <div class="w-20 h-20 bg-green-100 text-green-600 rounded-full flex items-center justify-center text-4xl mx-auto mb-4">📸</div>
+                    <h3 id="confirm-title" class="text-2xl font-bold text-gray-800 mb-2">Confirmar Acción</h3>
+                    <p id="confirm-text" class="text-gray-500">¿Estás seguro?</p>
+                </div>
+                <div class="mb-8">
+                    <label class="block text-sm font-bold text-gray-700 mb-2 uppercase tracking-wide">Adjuntar Evidencia (Obligatorio)</label>
+                    <input type="file" id="action-evidence-file" accept="image/*" class="block w-full text-sm text-gray-500 file:mr-4 file:py-3 file:px-6 file:rounded-full file:border-0 file:text-sm file:font-bold file:bg-green-50 file:text-green-700 hover:file:bg-green-100 cursor-pointer border border-gray-300 rounded-xl p-2 bg-gray-50"/>
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <button onclick="closeModal('confirmation-modal')" class="py-4 rounded-xl font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 transition">Cancelar</button>
+                    <button onclick="confirmAction()" class="py-4 rounded-xl font-bold text-white bg-green-600 hover:bg-green-700 shadow-lg shadow-green-200 transition">Confirmar</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- MODAL FIN ROL -->
+        <div id="end-role-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4">
+            <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeModal('end-role-modal')"></div>
+            <div class="relative w-full max-w-md bg-white rounded-2xl p-8 slide-up shadow-2xl">
+                <div class="text-center mb-6">
+                    <div class="w-20 h-20 bg-purple-100 text-purple-600 rounded-full flex items-center justify-center text-4xl mx-auto mb-4">🔒</div>
+                    <h3 class="text-2xl font-bold text-gray-800 mb-2">Finalizar Cuatrimestre</h3>
+                    <p class="text-gray-500">Se enviará una solicitud al <strong>Administrador</strong> para autorizar el traspaso. Esta acción no es inmediata.</p>
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <button onclick="closeModal('end-role-modal')" class="py-4 rounded-xl font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 transition">Volver</button>
+                    <button onclick="requestEndRole()" class="py-4 rounded-xl font-bold text-white bg-purple-600 hover:bg-purple-700 shadow-lg shadow-purple-200 transition">Solicitar Fin</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- MODAL SALUD -->
+        <div id="health-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4">
+            <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" onclick="closeModal('health-modal')"></div>
+            <div class="relative w-full max-w-lg bg-white rounded-2xl p-8 slide-up shadow-2xl">
+                <h3 class="text-2xl font-bold text-gray-800 mb-6 flex items-center gap-3"><span class="text-3xl">🩺</span> Reporte de Salud</h3>
+                <p class="text-gray-500 mb-6">Describe detalladamente las anomalías observadas y adjunta una fotografía clara como evidencia.</p>
+                
+                <textarea id="health-notes" rows="4" class="w-full p-4 bg-gray-50 rounded-xl border border-gray-300 focus:border-green-500 focus:ring-2 focus:ring-green-100 outline-none resize-none text-base mb-6" placeholder="Ej: Observo manchas blancas en las hojas inferiores y sequedad en las puntas..."></textarea>
+                
+                <div class="mb-8">
+                    <label class="block text-sm font-bold text-gray-700 mb-2 uppercase tracking-wide">Foto del Problema (Obligatorio)</label>
+                    <input type="file" id="health-evidence-file" accept="image/*" class="block w-full text-sm text-gray-500 file:mr-4 file:py-3 file:px-6 file:rounded-full file:border-0 file:text-sm file:font-bold file:bg-yellow-50 file:text-yellow-700 hover:file:bg-yellow-100 cursor-pointer border border-gray-300 rounded-xl p-2 bg-gray-50"/>
+                </div>
+                
+                <div class="grid grid-cols-2 gap-4">
+                    <button onclick="closeModal('health-modal')" class="py-4 rounded-xl font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 transition">Cancelar</button>
+                    <button onclick="submitHealthReport()" class="py-4 rounded-xl font-bold text-white bg-green-600 hover:bg-green-700 shadow-lg shadow-green-200 transition">Guardar Reporte</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 1. LOGIN -->
+        <section id="login-view" class="view-section min-h-screen flex flex-col justify-center items-center px-4 bg-white">
+            <div class="w-full max-w-md">
+                <div class="text-center mb-12">
+                    <div class="inline-flex p-6 bg-green-50 rounded-full mb-6 shadow-sm">
+                        <img src="https://placehold.co/120x120/dcfce7/166534?text=🏃🐦" alt="Logo Correcaminos" class="w-24 h-24 rounded-full">
+                    </div>
+                    <h1 class="text-4xl font-extrabold text-green-800 tracking-tight">Correcaminos<br><span class="text-green-500">Green</span></h1>
+                    <p class="text-gray-500 mt-2">Plataforma de Gestión de Reforestación</p>
+                </div>
+                <form id="login-form" class="space-y-6">
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-2">Correo Institucional</label>
+                        <input type="email" value="alumno@upp.edu.mx" class="w-full px-6 py-4 bg-gray-50 rounded-xl border border-gray-200 focus:border-green-500 focus:ring-4 focus:ring-green-100 transition outline-none" placeholder="ej. 2200@upp.edu.mx" required>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-2">Contraseña</label>
+                        <input type="password" value="123456" class="w-full px-6 py-4 bg-gray-50 rounded-xl border border-gray-200 focus:border-green-500 focus:ring-4 focus:ring-green-100 transition outline-none" placeholder="••••••••" required>
+                    </div>
+                    <button type="submit" id="login-btn" class="w-full py-4 bg-green-600 hover:bg-green-700 text-white font-bold rounded-xl shadow-xl shadow-green-100 transition transform hover:-translate-y-1">Iniciar Sesión</button>
+                </form>
+                <p class="text-center text-sm text-gray-400 mt-8">Universidad Politécnica de Pénjamo © 2025</p>
+            </div>
+        </section>
+
+        <!-- 2. DASHBOARD -->
+        <section id="dashboard-view" class="view-section hidden pb-20">
+            <!-- Header PC -->
+            <div class="bg-green-800 pt-16 pb-32 px-8 md:px-16 rounded-b-[4rem] shadow-xl relative overflow-hidden">
+                <div class="absolute top-0 right-0 w-96 h-96 bg-white opacity-5 rounded-full blur-3xl -mr-20 -mt-20"></div>
+                <div class="flex justify-between items-center relative z-10 max-w-5xl mx-auto">
+                    <div>
+                        <h2 id="dash-user-name" class="text-4xl font-bold text-white">Hola, Alumno</h2>
+                        <p class="text-green-200 text-lg font-medium mt-2">Bienvenido a tu panel de control ambiental</p>
+                    </div>
+                    <div class="bg-white/10 p-4 rounded-2xl backdrop-blur-md border border-white/10 hidden md:block">
+                        <span class="text-4xl">🌲</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 -mt-24 relative z-20">
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-8">
+                    
+                    <!-- COLUMNA IZQUIERDA: TARJETA DEL ÁRBOL -->
+                    <div class="md:col-span-1">
+                        <div class="bg-white p-4 rounded-3xl shadow-xl border border-gray-100 sticky top-8">
+                            <div class="relative w-full aspect-square rounded-2xl overflow-hidden group bg-gray-100 mb-4">
+                                <img id="tree-img" src="" class="w-full h-full object-cover transition duration-700 group-hover:scale-105" alt="Mi Árbol">
+                                <div class="absolute top-3 right-3 bg-white/20 backdrop-blur-md p-2 rounded-full cursor-pointer hover:bg-white/40 transition text-white">
+                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v3m0 0v3m0-3h3m-3 0H7"></path></svg>
+                                </div>
+                            </div>
+                            <div class="px-2">
+                                <div class="flex items-center justify-between mb-2">
+                                    <h3 id="tree-species" class="text-xl font-bold text-gray-800">Cargando...</h3>
+                                    <span class="bg-green-100 text-green-700 text-xs font-bold px-2 py-1 rounded-full">ASIGNADO</span>
+                                </div>
+                                <p id="tree-location" class="text-sm text-gray-500 flex items-center gap-1 mb-2">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
+                                    Ubicación...
+                                </p>
+                                <div class="text-xs text-gray-400 border-t border-gray-100 pt-2 mt-2">
+                                    Plantado: <span id="tree-date" class="font-medium text-gray-600">--</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- COLUMNA DERECHA: ACCIONES Y BITÁCORA -->
+                    <div class="md:col-span-2 space-y-8">
+                        
+                        <!-- Botones de Acción -->
+                        <div class="bg-white p-6 rounded-3xl shadow-lg border border-gray-100">
+                            <h3 class="text-lg font-bold text-gray-800 mb-6 flex items-center gap-2">
+                                <span class="w-1 h-6 bg-green-500 rounded-full"></span>
+                                Registrar Acción de Cuidado
+                            </h3>
+                            <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+                                <button onclick="handleActionClick('Riego')" class="flex flex-col items-center justify-center p-6 bg-blue-50 rounded-2xl hover:bg-blue-100 transition group border border-blue-100">
+                                    <div class="text-4xl mb-2 transform group-hover:scale-110 transition">💧</div>
+                                    <span class="text-sm font-bold text-blue-700">Riego</span>
+                                </button>
+                                <button onclick="handleActionClick('Salud')" class="flex flex-col items-center justify-center p-6 bg-yellow-50 rounded-2xl hover:bg-yellow-100 transition group border border-yellow-100">
+                                    <div class="text-4xl mb-2 transform group-hover:scale-110 transition">🩺</div>
+                                    <span class="text-sm font-bold text-yellow-700">Salud</span>
+                                </button>
+                                <button onclick="handleActionClick('Poda')" class="flex flex-col items-center justify-center p-6 bg-orange-50 rounded-2xl hover:bg-orange-100 transition group border border-orange-100">
+                                    <div class="text-4xl mb-2 transform group-hover:scale-110 transition">✂️</div>
+                                    <span class="text-sm font-bold text-orange-700">Poda</span>
+                                </button>
+                                <button onclick="handleActionClick('Traspaso')" class="flex flex-col items-center justify-center p-6 bg-purple-50 rounded-2xl hover:bg-purple-100 transition group border border-purple-100">
+                                    <div class="text-4xl mb-2 transform group-hover:scale-110 transition">🔒</div>
+                                    <span class="text-sm font-bold text-purple-700">Fin Rol</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Bitácora Semanal -->
+                        <div>
+                            <div class="flex justify-between items-end mb-6 px-2">
+                                <h3 class="text-xl font-bold text-gray-800">Bitácora Semanal</h3>
+                                <span class="text-sm font-medium text-green-600 bg-green-50 px-3 py-1 rounded-full border border-green-100">Cuatrimestre Mayo - Agosto</span>
+                            </div>
+                            
+                            <div id="weekly-report-container" class="bg-gray-50/50 p-2 rounded-2xl">
+                                <!-- Se llena vía JS -->
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 3. PERFIL -->
+        <section id="profile-view" class="view-section hidden pt-12 px-4 pb-20 min-h-screen">
+            <div class="max-w-2xl mx-auto">
+                <h2 class="text-3xl font-bold text-gray-800 mb-8 text-center">Perfil del Estudiante</h2>
+                
+                <div class="bg-white rounded-3xl shadow-xl overflow-hidden border border-gray-100">
+                    <div class="bg-green-50 h-32 relative">
+                        <div class="absolute -bottom-12 left-1/2 transform -translate-x-1/2">
+                            <img id="prof-img" src="" class="w-32 h-32 rounded-full object-cover border-4 border-white shadow-md">
+                        </div>
+                    </div>
+                    <div class="pt-16 pb-8 px-8 text-center">
+                        <h3 id="prof-name" class="text-2xl font-bold text-gray-800">Cargando...</h3>
+                        <span class="inline-block bg-green-100 text-green-700 px-4 py-1 rounded-full text-xs font-bold mt-2 tracking-wide uppercase">Estudiante Activo</span>
+                        
+                        <div class="mt-8 grid grid-cols-1 md:grid-cols-3 gap-6 text-left">
+                            <div class="bg-gray-50 p-4 rounded-xl border border-gray-100">
+                                <span class="block text-xs font-bold text-gray-400 uppercase mb-1">Carrera</span>
+                                <span id="prof-career" class="block font-bold text-gray-800">--</span>
+                            </div>
+                            <div class="bg-gray-50 p-4 rounded-xl border border-gray-100">
+                                <span class="block text-xs font-bold text-gray-400 uppercase mb-1">Cuatrimestre</span>
+                                <span id="prof-semester" class="block font-bold text-gray-800">--</span>
+                            </div>
+                            <div class="bg-gray-50 p-4 rounded-xl border border-gray-100">
+                                <span class="block text-xs font-bold text-gray-400 uppercase mb-1">Matrícula</span>
+                                <span id="prof-id" class="block font-bold text-gray-800 font-mono">--</span>
+                            </div>
+                        </div>
+
+                        <button onclick="handleSignOut()" class="w-full mt-8 py-4 border-2 border-red-100 text-red-500 font-bold rounded-xl hover:bg-red-50 transition flex items-center justify-center gap-2">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"></path></svg>
+                            Cerrar Sesión
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 4. NOTIFICACIONES -->
+        <section id="notifications-view" class="view-section hidden pt-12 px-4 pb-20 min-h-screen">
+            <div class="max-w-2xl mx-auto">
+                <h2 class="text-3xl font-bold text-gray-800 mb-8">Notificaciones</h2>
+                <div class="space-y-4">
+                    <div class="p-6 bg-white rounded-2xl shadow-sm border border-gray-100 border-l-4 border-l-green-500 flex items-start gap-4 hover:shadow-md transition">
+                        <div class="p-3 bg-green-50 rounded-full text-green-600">
+                            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"></path></svg>
+                        </div>
+                        <div>
+                            <p class="font-bold text-gray-800 text-lg">Recordatorio de Riego</p>
+                            <p class="text-gray-600 mt-1">Tu Encino necesita agua mañana temprano. Se pronostica un día caluroso.</p>
+                            <p class="text-xs text-gray-400 mt-2 font-medium">Hace 2 horas</p>
+                        </div>
+                    </div>
+                    <!-- Más notificaciones... -->
+                </div>
+            </div>
+        </section>
+
+        <!-- NAVBAR FLOTANTE (PC STYLE) -->
+        <nav id="bottom-navbar" class="hidden fixed bottom-8 left-1/2 transform -translate-x-1/2 bg-white/90 backdrop-blur-lg border border-gray-200 rounded-full shadow-2xl px-8 py-4 z-40 flex gap-8 items-center">
+            <button id="nav-home" onclick="navigateTo('dashboard-view')" class="nav-btn flex items-center gap-2 px-4 py-2 rounded-full text-gray-500 hover:bg-gray-100 transition">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path></svg>
+                <span class="font-bold text-sm hidden md:block">Inicio</span>
+            </button>
+            <div class="w-px h-6 bg-gray-200"></div>
+            <button id="nav-bell" onclick="navigateTo('notifications-view')" class="nav-btn flex items-center gap-2 px-4 py-2 rounded-full text-gray-500 hover:bg-gray-100 transition">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"></path></svg>
+                <span class="font-bold text-sm hidden md:block">Alertas</span>
+            </button>
+            <div class="w-px h-6 bg-gray-200"></div>
+            <button id="nav-user" onclick="navigateTo('profile-view')" class="nav-btn flex items-center gap-2 px-4 py-2 rounded-full text-gray-500 hover:bg-gray-100 transition">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path></svg>
+                <span class="font-bold text-sm hidden md:block">Perfil</span>
+            </button>
+        </nav>
+
+    </div> <!-- FIN MAIN CONTAINER -->
+</body>
+</html>
